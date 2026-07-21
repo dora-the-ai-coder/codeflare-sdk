@@ -31,7 +31,8 @@ from codeflare_sdk.common.utils.unit_test_support import (
     patch_cluster_with_dynamic_client,
     route_list_retrieval,
 )
-from codeflare_sdk.ray.cluster.cluster import _is_openshift_cluster
+from codeflare_sdk.ray.cluster.cluster import _is_openshift_cluster, _copy_to_ray
+from codeflare_sdk.ray.cluster.config import WorkerGroupSpec
 from codeflare_sdk.ray.cluster.status import CodeFlareClusterStatus, RayClusterStatus
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -2457,6 +2458,173 @@ def test_head_only_cluster_no_workers(mocker):
     assert cluster.config.worker_cpu_requests == 0
     assert cluster.config.worker_memory_limits == "0G"
     assert cluster.config.worker_memory_requests == "0G"
+
+
+def test_get_cluster_multi_worker_groups(mocker):
+    """
+    Test that get_cluster correctly reconstructs worker_groups
+    when the RayCluster has multiple workerGroupSpecs.
+    """
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.config.load_kube_config", return_value="ignore")
+
+    multi_group_rc = {
+        "apiVersion": "ray.io/v1",
+        "kind": "RayCluster",
+        "metadata": {"name": "multi-group-cluster", "namespace": "ns"},
+        "spec": {
+            "headGroupSpec": {
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "ray-head",
+                                "resources": {
+                                    "limits": {"cpu": "2", "memory": "8G"},
+                                    "requests": {"cpu": "2", "memory": "8G"},
+                                },
+                            }
+                        ]
+                    }
+                }
+            },
+            "workerGroupSpecs": [
+                {
+                    "replicas": 2,
+                    "minReplicas": 1,
+                    "maxReplicas": 4,
+                    "groupName": "cpu-group",
+                    "template": {
+                        "spec": {
+                            "containers": [
+                                {
+                                    "name": "machine-learning",
+                                    "image": "custom-image:latest",
+                                    "resources": {
+                                        "limits": {"cpu": "4", "memory": "6G"},
+                                        "requests": {"cpu": "2", "memory": "3G"},
+                                    },
+                                }
+                            ],
+                            "tolerations": [
+                                {
+                                    "key": "cpu-only",
+                                    "operator": "Exists",
+                                    "effect": "NoSchedule",
+                                }
+                            ],
+                        }
+                    },
+                },
+                {
+                    "replicas": 3,
+                    "minReplicas": 1,
+                    "maxReplicas": 6,
+                    "groupName": "gpu-group",
+                    "template": {
+                        "spec": {
+                            "containers": [
+                                {
+                                    "name": "machine-learning",
+                                    "image": "gpu-image:latest",
+                                    "resources": {
+                                        "limits": {
+                                            "cpu": "8",
+                                            "memory": "16G",
+                                            "nvidia.com/gpu": "1",
+                                        },
+                                        "requests": {
+                                            "cpu": "4",
+                                            "memory": "8G",
+                                        },
+                                    },
+                                }
+                            ],
+                        }
+                    },
+                },
+            ],
+        },
+    }
+
+    mocker.patch(
+        "kubernetes.client.CustomObjectsApi.get_namespaced_custom_object",
+        return_value=multi_group_rc,
+    )
+
+    cluster = get_cluster("multi-group-cluster", "ns")
+    assert cluster.config.worker_groups is not None
+    assert len(cluster.config.worker_groups) == 2
+
+    cpu_group = cluster.config.worker_groups[0]
+    assert cpu_group.name == "cpu-group"
+    assert cpu_group.replicas == 2
+    assert cpu_group.min_replicas == 1
+    assert cpu_group.max_replicas == 4
+    assert cpu_group.cpu_requests == "2"
+    assert cpu_group.cpu_limits == "4"
+    assert cpu_group.memory_requests == "3G"
+    assert cpu_group.memory_limits == "6G"
+    assert cpu_group.extended_resource_requests == {}
+    assert cpu_group.image == "custom-image:latest"
+
+    gpu_group = cluster.config.worker_groups[1]
+    assert gpu_group.name == "gpu-group"
+    assert gpu_group.replicas == 3
+    assert gpu_group.min_replicas == 1
+    assert gpu_group.max_replicas == 6
+    assert gpu_group.cpu_requests == "4"
+    assert gpu_group.cpu_limits == "8"
+    assert gpu_group.memory_requests == "8G"
+    assert gpu_group.memory_limits == "16G"
+    assert gpu_group.extended_resource_requests == {"nvidia.com/gpu": "1"}
+    assert gpu_group.image == "gpu-image:latest"
+
+
+def test_copy_to_ray_multi_group(mocker):
+    """Test that _copy_to_ray sums replicas across multiple worker groups."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="copy-ray-multi",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(
+                    name="group-a",
+                    replicas=2,
+                    cpu_requests=2,
+                    cpu_limits=4,
+                    memory_requests="4G",
+                    memory_limits="8G",
+                ),
+                WorkerGroupSpec(
+                    name="group-b",
+                    replicas=3,
+                    cpu_requests=1,
+                    cpu_limits=2,
+                    memory_requests="2G",
+                    memory_limits="4G",
+                ),
+            ],
+        )
+    )
+
+    mocker.patch.object(
+        cluster,
+        "status",
+        return_value=(CodeFlareClusterStatus.READY,),
+    )
+    mocker.patch.object(cluster, "cluster_dashboard_uri", return_value=None)
+
+    result = _copy_to_ray(cluster)
+    assert result.num_workers == 5
+    # First group's resources used for display
+    assert result.worker_cpu_requests == 2
+    assert result.worker_cpu_limits == 4
+    assert result.worker_mem_requests == "4G"
+    assert result.worker_mem_limits == "8G"
 
 
 # Make sure to always keep this function last

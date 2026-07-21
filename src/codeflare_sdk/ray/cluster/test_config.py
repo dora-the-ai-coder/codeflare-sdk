@@ -646,6 +646,11 @@ def test_worker_group_spec_negative_min_replicas():
         WorkerGroupSpec(name="g", replicas=2, min_replicas=-1, max_replicas=5)
 
 
+def test_worker_group_spec_replicas_zero():
+    group = WorkerGroupSpec(name="zero-replicas", replicas=0)
+    assert group.replicas == 0
+
+
 # Make sure to always keep this function last
 def test_cleanup():
     os.remove(f"{cluster_dir}test-all-params.yaml")

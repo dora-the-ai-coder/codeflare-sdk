@@ -475,7 +475,7 @@ def _gpu_count_from_resources(
 def _extended_resources_from_requests(
     extended_resource_requests: Dict[str, Union[str, int]],
     extended_resource_mapping: Dict[str, str],
-) -> Dict:
+) -> Dict[str, int]:
     """Build a resources dict from extended resource requests, excluding GPU types."""
     resources = {}
     for k, v in extended_resource_requests.items():
@@ -504,7 +504,7 @@ def _build_worker_group_spec(
     min_replicas = group.min_replicas if group.min_replicas is not None else replicas
     max_replicas = group.max_replicas if group.max_replicas is not None else replicas
 
-    env_vars = [V1EnvVar(name=k, value=v) for k, v in cluster.config.envs.items()]
+    env_vars = generate_env_vars(cluster)
 
     container = V1Container(
         name="machine-learning",
@@ -526,7 +526,7 @@ def _build_worker_group_spec(
             cluster.config.volume_mounts, VOLUME_MOUNTS
         ),
     )
-    if cluster.config.envs:
+    if cluster.config.envs != {}:
         container.env = env_vars
 
     tolerations = group.tolerations

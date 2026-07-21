@@ -905,6 +905,13 @@ def get_cluster(
                     memory_requests=requests.get("memory", "3G"),
                     memory_limits=limits.get("memory", "6G"),
                     extended_resource_requests=ext_resources,
+                    image=container.get("image", ""),
+                    tolerations=[
+                        client.V1Toleration(**t)
+                        for t in wg_spec["template"]["spec"].get(
+                            "tolerations", []
+                        )
+                    ],
                 )
             )
 
@@ -1207,8 +1214,25 @@ def _map_to_ray_cluster(rc) -> Optional[RayCluster]:
     ) = Cluster._head_worker_extended_resources_from_rc_dict(rc)
 
     # Fix for RHOAIENG-54729: Handle head-only clusters (no workers)
-    if len(rc["spec"].get("workerGroupSpecs", [])) > 0:
-        worker_group = rc["spec"]["workerGroupSpecs"][0]
+    worker_group_specs = rc["spec"].get("workerGroupSpecs", [])
+    if len(worker_group_specs) > 1:
+        # Multi-group: sum replicas, use first group for display
+        num_workers = sum(wg.get("replicas", 0) for wg in worker_group_specs)
+        worker_group = worker_group_specs[0]
+        worker_mem_limits = worker_group["template"]["spec"]["containers"][0][
+            "resources"
+        ]["limits"]["memory"]
+        worker_mem_requests = worker_group["template"]["spec"]["containers"][0][
+            "resources"
+        ]["requests"]["memory"]
+        worker_cpu_requests = worker_group["template"]["spec"]["containers"][0][
+            "resources"
+        ]["requests"]["cpu"]
+        worker_cpu_limits = worker_group["template"]["spec"]["containers"][0][
+            "resources"
+        ]["limits"]["cpu"]
+    elif len(worker_group_specs) > 0:
+        worker_group = worker_group_specs[0]
         num_workers = worker_group["replicas"]
         worker_mem_limits = worker_group["template"]["spec"]["containers"][0][
             "resources"

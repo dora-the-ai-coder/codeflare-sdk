@@ -338,7 +338,7 @@ def test_cluster_down_with_multi_worker_groups(mocker):
 
     mock_delete.assert_called_once()
     call_kwargs = mock_delete.call_args
-    assert call_kwargs[1]["name"] == "teardown-test" or call_kwargs[0][4] == "teardown-test"
+    assert call_kwargs.kwargs["name"] == "teardown-test"
 
 
 def test_backward_compatibility_default_cluster(mocker):
