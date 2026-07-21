@@ -231,3 +231,161 @@ def test_single_worker_group_unchanged(mocker):
     assert len(worker_groups) == 1
     assert worker_groups[0]["groupName"] == "small-group-legacy-test"
     assert worker_groups[0]["replicas"] == 3
+
+
+def test_multi_worker_group_gpu_extended_resources(mocker):
+    """Verify GPU resources are correctly computed and JSON-escaped per group."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="gpu-resource-test",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="cpu-only", replicas=2),
+                WorkerGroupSpec(
+                    name="gpu-group",
+                    replicas=1,
+                    extended_resource_requests={"nvidia.com/gpu": 4},
+                ),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    groups = spec["workerGroupSpecs"]
+
+    cpu_group = groups[0]
+    assert cpu_group["rayStartParams"]["num-gpus"] == "0"
+    assert cpu_group["rayStartParams"]["resources"] == '"{}"'
+
+    gpu_group = groups[1]
+    assert gpu_group["rayStartParams"]["num-gpus"] == "4"
+
+    gpu_container = gpu_group["template"]["spec"]["containers"][0]
+    assert gpu_container["resources"]["limits"]["nvidia.com/gpu"] == 4
+    assert gpu_container["resources"]["requests"]["nvidia.com/gpu"] == 4
+
+
+def test_multi_worker_group_min_max_replicas(mocker):
+    """Verify per-group min/max replicas are set in YAML."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="autoscale-groups",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(
+                    name="scaling-group",
+                    replicas=2,
+                    min_replicas=1,
+                    max_replicas=10,
+                ),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    group = spec["workerGroupSpecs"][0]
+    assert group["replicas"] == 2
+    assert group["minReplicas"] == 1
+    assert group["maxReplicas"] == 10
+
+
+def test_multi_worker_group_defaults_min_max_to_replicas(mocker):
+    """Verify that when min/max not set, they default to replicas."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="fixed-groups",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="fixed-group", replicas=5),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    group = spec["workerGroupSpecs"][0]
+    assert group["replicas"] == 5
+    assert group["minReplicas"] == 5
+    assert group["maxReplicas"] == 5
+
+
+def test_multi_worker_group_container_spec(mocker):
+    """Verify container name, lifecycle, and image_pull_policy per group."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="container-spec-test",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="test-group", replicas=1),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    container = spec["workerGroupSpecs"][0]["template"]["spec"]["containers"][0]
+    assert container["name"] == "machine-learning"
+    assert container["imagePullPolicy"] == "Always"
+    assert "lifecycle" in container
+    assert "preStop" in container["lifecycle"]
+
+
+def test_cluster_down_with_multi_worker_groups(mocker):
+    """Verify cluster.down() works with multi-worker-group clusters."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="teardown-test",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="group-a", replicas=1),
+                WorkerGroupSpec(name="group-b", replicas=2),
+            ],
+        )
+    )
+
+    mock_delete = mocker.patch(
+        "kubernetes.client.CustomObjectsApi.delete_namespaced_custom_object"
+    )
+    mocker.patch("kubernetes.config.load_kube_config")
+
+    cluster.down()
+
+    mock_delete.assert_called_once()
+    call_kwargs = mock_delete.call_args
+    assert call_kwargs[1]["name"] == "teardown-test" or call_kwargs[0][4] == "teardown-test"
+
+
+def test_backward_compatibility_default_cluster(mocker):
+    """Regression test: default cluster output is identical pre/post change."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(ClusterConfiguration(name="compat-test", namespace="ns"))
+
+    spec = cluster.resource_yaml["spec"]
+    assert spec["enableInTreeAutoscaling"] is False
+    assert len(spec["workerGroupSpecs"]) == 1
+
+    wg = spec["workerGroupSpecs"][0]
+    assert wg["groupName"] == "small-group-compat-test"
+    assert wg["replicas"] == 1
+    assert wg["minReplicas"] == 1
+    assert wg["maxReplicas"] == 1
+
+    container = wg["template"]["spec"]["containers"][0]
+    assert container["name"] == "machine-learning"
+    assert container["resources"]["requests"]["cpu"] == 1
+    assert container["resources"]["limits"]["cpu"] == 1
