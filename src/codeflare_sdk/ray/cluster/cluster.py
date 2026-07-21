@@ -690,16 +690,14 @@ class Cluster:
     def _head_worker_extended_resources_from_rc_dict(rc: Dict) -> Tuple[dict, dict]:
         head_extended_resources, worker_extended_resources = {}, {}
 
-        # Fix for RHOAIENG-54729: Check if workerGroupSpecs exists before accessing [0]
-        if len(rc["spec"].get("workerGroupSpecs", [])) > 0:
-            for resource in rc["spec"]["workerGroupSpecs"][0]["template"]["spec"][
-                "containers"
-            ][0]["resources"]["limits"].keys():
+        for wg_spec in rc["spec"].get("workerGroupSpecs", []):
+            for resource in wg_spec["template"]["spec"]["containers"][0]["resources"]["limits"].keys():
                 if resource in ["memory", "cpu"]:
                     continue
-                worker_extended_resources[resource] = rc["spec"]["workerGroupSpecs"][0][
-                    "template"
-                ]["spec"]["containers"][0]["resources"]["limits"][resource]
+                worker_extended_resources[resource] = (
+                    worker_extended_resources.get(resource, 0)
+                    + int(wg_spec["template"]["spec"]["containers"][0]["resources"]["limits"][resource])
+                )
 
         for resource in rc["spec"]["headGroupSpec"]["template"]["spec"]["containers"][
             0

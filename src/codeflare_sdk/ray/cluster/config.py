@@ -163,16 +163,20 @@ class WorkerGroupSpec:
                 if min_replicas is negative, or if max_replicas < min_replicas.
         """
         if self.replicas < 0:
-            raise ValueError("replicas must be >= 0")
+            raise ValueError(f"replicas must be >= 0 in worker group '{self.name}'")
         if (self.min_replicas is None) != (self.max_replicas is None):
             raise ValueError(
-                "min_replicas and max_replicas must both be set or both be None"
+                f"min_replicas and max_replicas must both be set in worker group '{self.name}'"
             )
         if self.min_replicas is not None:
             if self.min_replicas < 0:
-                raise ValueError("min_replicas must be >= 0")
+                raise ValueError(
+                    f"min_replicas must be >= 0 in worker group '{self.name}'"
+                )
             if self.max_replicas < self.min_replicas:
-                raise ValueError("max_replicas must be >= min_replicas")
+                raise ValueError(
+                    f"max_replicas must be >= min_replicas in worker group '{self.name}'"
+                )
 
     def _validate_types(self):
         """Validate the types of all fields in the WorkerGroupSpec dataclass."""
@@ -181,7 +185,7 @@ class WorkerGroupSpec:
             value = getattr(self, field_info.name)
             expected_type = field_info.type
             if not _is_type(value, expected_type):
-                errors.append(f"'{field_info.name}' should be of type {expected_type}.")
+                errors.append(f"'{field_info.name}' should be of type {expected_type} in worker group '{self.name}'.")
         if errors:
             raise TypeError("Type validation failed:\n" + "\n".join(errors))
 

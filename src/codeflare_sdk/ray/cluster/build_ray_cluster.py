@@ -504,8 +504,6 @@ def _build_worker_group_spec(
     min_replicas = group.min_replicas if group.min_replicas is not None else replicas
     max_replicas = group.max_replicas if group.max_replicas is not None else replicas
 
-    env_vars = generate_env_vars(cluster)
-
     container = V1Container(
         name="machine-learning",
         image=update_image(image),
@@ -527,7 +525,7 @@ def _build_worker_group_spec(
         ),
     )
     if cluster.config.envs != {}:
-        container.env = env_vars
+        container.env = generate_env_vars(cluster)
 
     tolerations = group.tolerations
 

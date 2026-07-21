@@ -22,6 +22,7 @@ from .build_ray_cluster import (
 import uuid
 from codeflare_sdk.ray.cluster.cluster import ClusterConfiguration, Cluster
 from codeflare_sdk.ray.cluster.config import WorkerGroupSpec
+from kubernetes.client import V1Toleration
 
 
 def test_gen_names_with_name(mocker):
@@ -362,3 +363,49 @@ def test_backward_compatibility_default_cluster(mocker):
     assert container["name"] == "machine-learning"
     assert container["resources"]["requests"]["cpu"] == 1
     assert container["resources"]["limits"]["cpu"] == 1
+
+
+def test_multi_worker_group_tolerations(mocker):
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.config.load_kube_config", return_value="ignore")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    tolerations = [
+        V1Toleration(
+            key="gpu-node",
+            operator="Equal",
+            value="true",
+            effect="NoSchedule",
+        )
+    ]
+
+    config = ClusterConfiguration(
+        name="toleration-test",
+        namespace="ns",
+        worker_groups=[
+            WorkerGroupSpec(
+                name="gpu-workers",
+                replicas=2,
+                tolerations=tolerations,
+            ),
+        ],
+    )
+    cluster = Cluster(config)
+
+    rc = build_ray_cluster(cluster)
+    worker_spec = rc["spec"]["workerGroupSpecs"][0]
+    pod_spec = worker_spec["template"]["spec"]
+
+    # Verify tolerations are present in pod spec
+    assert pod_spec["tolerations"] is not None
+    found_toleration = False
+    for t in pod_spec["tolerations"]:
+        if (
+            t["key"] == "gpu-node"
+            and t["operator"] == "Equal"
+            and t["value"] == "true"
+            and t["effect"] == "NoSchedule"
+        ):
+            found_toleration = True
+            break
+    assert found_toleration, "Per-group toleration not found in generated YAML"

@@ -466,25 +466,25 @@ def test_worker_group_spec_invalid_name():
 
 def test_worker_group_spec_negative_replicas():
     """Verify replicas must be >= 0."""
-    with pytest.raises(ValueError, match="replicas must be >= 0"):
+    with pytest.raises(ValueError, match="replicas must be >= 0 in worker group"):
         WorkerGroupSpec(name="test-group", replicas=-1)
 
 
 def test_worker_group_spec_min_max_both_required():
     """Verify both min_replicas and max_replicas must be set together."""
     with pytest.raises(
-        ValueError, match="min_replicas and max_replicas must both be set or both be None"
+        ValueError, match="min_replicas and max_replicas must both be set in worker group"
     ):
         WorkerGroupSpec(name="test-group", min_replicas=1)
     with pytest.raises(
-        ValueError, match="min_replicas and max_replicas must both be set or both be None"
+        ValueError, match="min_replicas and max_replicas must both be set in worker group"
     ):
         WorkerGroupSpec(name="test-group", max_replicas=5)
 
 
 def test_worker_group_spec_max_less_than_min():
     """Verify max_replicas must be >= min_replicas."""
-    with pytest.raises(ValueError, match="max_replicas must be >= min_replicas"):
+    with pytest.raises(ValueError, match="max_replicas must be >= min_replicas in worker group"):
         WorkerGroupSpec(name="test-group", min_replicas=5, max_replicas=2)
 
 
@@ -511,9 +511,9 @@ def test_worker_group_spec_memory_string_normalization():
 
 def test_worker_group_spec_type_validation():
     """Verify TypeError is raised for wrong field types."""
-    with pytest.raises(TypeError, match="replicas.*should be of type"):
+    with pytest.raises(TypeError, match="replicas.*should be of type.*in worker group"):
         WorkerGroupSpec(name="test-group", replicas="not-an-int")
-    with pytest.raises(TypeError, match="cpu_requests.*should be of type"):
+    with pytest.raises(TypeError, match="cpu_requests.*should be of type.*in worker group"):
         WorkerGroupSpec(name="test-group", cpu_requests=[1, 2])
 
 
@@ -642,7 +642,7 @@ def test_worker_groups_with_tolerations_mutual_exclusivity():
 
 def test_worker_group_spec_negative_min_replicas():
     """Verify min_replicas must be >= 0."""
-    with pytest.raises(ValueError, match="min_replicas must be >= 0"):
+    with pytest.raises(ValueError, match="min_replicas must be >= 0 in worker group"):
         WorkerGroupSpec(name="g", replicas=2, min_replicas=-1, max_replicas=5)
 
 
