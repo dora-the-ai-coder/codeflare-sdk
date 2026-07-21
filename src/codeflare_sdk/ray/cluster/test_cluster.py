@@ -2343,7 +2343,7 @@ def test_get_cluster_autoscaling(mocker):
                     "replicas": 1,
                     "minReplicas": 1,
                     "maxReplicas": 8,
-                    "groupName": "small-group-autoscale",
+                    "groupName": "small-group-autoscale-cluster",
                     "template": {
                         "spec": {
                             "containers": [

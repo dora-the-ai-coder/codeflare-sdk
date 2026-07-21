@@ -690,14 +690,31 @@ class Cluster:
     def _head_worker_extended_resources_from_rc_dict(rc: Dict) -> Tuple[dict, dict]:
         head_extended_resources, worker_extended_resources = {}, {}
 
-        for wg_spec in rc["spec"].get("workerGroupSpecs", []):
-            for resource in wg_spec["template"]["spec"]["containers"][0]["resources"]["limits"].keys():
+        worker_group_specs = rc["spec"].get("workerGroupSpecs", [])
+        if len(worker_group_specs) > 1:
+            for wg_spec in worker_group_specs:
+                for resource in wg_spec["template"]["spec"]["containers"][0][
+                    "resources"
+                ]["limits"].keys():
+                    if resource in ["memory", "cpu"]:
+                        continue
+                    worker_extended_resources[resource] = worker_extended_resources.get(
+                        resource, 0
+                    ) + int(
+                        wg_spec["template"]["spec"]["containers"][0]["resources"][
+                            "limits"
+                        ][resource]
+                    )
+        elif worker_group_specs:
+            wg_spec = worker_group_specs[0]
+            for resource in wg_spec["template"]["spec"]["containers"][0]["resources"][
+                "limits"
+            ].keys():
                 if resource in ["memory", "cpu"]:
                     continue
-                worker_extended_resources[resource] = (
-                    worker_extended_resources.get(resource, 0)
-                    + int(wg_spec["template"]["spec"]["containers"][0]["resources"]["limits"][resource])
-                )
+                worker_extended_resources[resource] = wg_spec["template"]["spec"][
+                    "containers"
+                ][0]["resources"]["limits"][resource]
 
         for resource in rc["spec"]["headGroupSpec"]["template"]["spec"]["containers"][
             0
@@ -876,8 +893,12 @@ def get_cluster(
     worker_groups_list = None
 
     worker_group_specs = resource["spec"].get("workerGroupSpecs", [])
+    legacy_group_name = f"small-group-{cluster_name}"
 
-    if len(worker_group_specs) > 1:
+    if len(worker_group_specs) > 1 or (
+        len(worker_group_specs) == 1
+        and worker_group_specs[0].get("groupName", "") != legacy_group_name
+    ):
         # Multi-group cluster: reconstruct WorkerGroupSpec objects
         worker_groups_list = []
         for wg_spec in worker_group_specs:
@@ -905,11 +926,14 @@ def get_cluster(
                     extended_resource_requests=ext_resources,
                     image=container.get("image", ""),
                     tolerations=[
-                        client.V1Toleration(**t)
-                        for t in wg_spec["template"]["spec"].get(
-                            "tolerations"
+                        client.V1Toleration(
+                            key=t.get("key"),
+                            operator=t.get("operator"),
+                            value=t.get("value"),
+                            effect=t.get("effect"),
+                            toleration_seconds=t.get("tolerationSeconds"),
                         )
-                        or []
+                        for t in wg_spec["template"]["spec"].get("tolerations") or []
                     ],
                 )
             )

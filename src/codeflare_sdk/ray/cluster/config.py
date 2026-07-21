@@ -45,11 +45,11 @@ _RFC1123_SUBDOMAIN = re.compile(
 )
 
 
-def _validate_cluster_name(name: str):
+def _validate_cluster_name(name: str, label: str = "Cluster name"):
     """Raise ValueError if name is not a valid Kubernetes metadata.name (RFC 1123 subdomain)."""
     if not name or not _RFC1123_SUBDOMAIN.match(name):
         raise ValueError(
-            "Cluster name must be a valid RFC 1123 subdomain "
+            f"{label} must be a valid RFC 1123 subdomain "
             "(lowercase, numbers, hyphens/dots; start and end with letter or number)."
         )
 
@@ -74,19 +74,19 @@ def _is_type(value, expected_type):
         if origin_type is Union:
             return any(check_type(value, union_type) for union_type in args)
         if origin_type is list:
-            if value is not None:
-                return all(check_type(elem, args[0]) for elem in (value or []))
-            else:
-                return True
+            if not isinstance(value, list):
+                return False
+            return all(check_type(elem, args[0]) for elem in value)
         if origin_type is dict:
-            if value is not None:
-                return all(
-                    check_type(k, args[0]) and check_type(v, args[1])
-                    for k, v in value.items()
-                )
-            else:
-                return True
+            if not isinstance(value, dict):
+                return False
+            return all(
+                check_type(k, args[0]) and check_type(v, args[1])
+                for k, v in value.items()
+            )
         if origin_type is tuple:
+            if not isinstance(value, tuple):
+                return False
             return all(check_type(elem, etype) for elem, etype in zip(value, args))
         if expected_type is int:
             return isinstance(value, int) and not isinstance(value, bool)
@@ -142,14 +142,12 @@ class WorkerGroupSpec:
     cpu_limits: Union[int, str] = 1
     memory_requests: Union[int, str] = 3
     memory_limits: Union[int, str] = 6
-    extended_resource_requests: Dict[str, Union[str, int]] = field(
-        default_factory=dict
-    )
+    extended_resource_requests: Dict[str, Union[str, int]] = field(default_factory=dict)
     tolerations: Optional[List[V1Toleration]] = None
     image: str = ""
 
     def __post_init__(self):
-        _validate_cluster_name(self.name)
+        _validate_cluster_name(self.name, label="Worker group name")
         self._validate_types()
         self._validate_replicas()
         self._memory_to_string()
@@ -185,7 +183,9 @@ class WorkerGroupSpec:
             value = getattr(self, field_info.name)
             expected_type = field_info.type
             if not _is_type(value, expected_type):
-                errors.append(f"'{field_info.name}' should be of type {expected_type} in worker group '{self.name}'.")
+                errors.append(
+                    f"'{field_info.name}' should be of type {expected_type} in worker group '{self.name}'."
+                )
         if errors:
             raise TypeError("Type validation failed:\n" + "\n".join(errors))
 
@@ -198,15 +198,9 @@ class WorkerGroupSpec:
 
     def _str_mem_no_unit_add_GB(self):
         """Convert bare decimal string memory values to include 'G' suffix."""
-        if (
-            isinstance(self.memory_requests, str)
-            and self.memory_requests.isdecimal()
-        ):
+        if isinstance(self.memory_requests, str) and self.memory_requests.isdecimal():
             self.memory_requests = f"{self.memory_requests}G"
-        if (
-            isinstance(self.memory_limits, str)
-            and self.memory_limits.isdecimal()
-        ):
+        if isinstance(self.memory_limits, str) and self.memory_limits.isdecimal():
             self.memory_limits = f"{self.memory_limits}G"
 
 
@@ -368,9 +362,7 @@ class ClusterConfiguration:
                         group.extended_resource_requests
                     )
                 except ValueError as e:
-                    raise ValueError(
-                        f"{e} in worker group '{group.name}'"
-                    ) from e
+                    raise ValueError(f"{e} in worker group '{group.name}'") from e
         else:
             self._validate_extended_resource_requests(
                 self.worker_extended_resource_requests
