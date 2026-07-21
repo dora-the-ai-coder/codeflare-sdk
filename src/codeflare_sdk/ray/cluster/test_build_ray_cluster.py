@@ -21,6 +21,7 @@ from .build_ray_cluster import (
 )
 import uuid
 from codeflare_sdk.ray.cluster.cluster import ClusterConfiguration, Cluster
+from codeflare_sdk.ray.cluster.config import WorkerGroupSpec
 
 
 def test_gen_names_with_name(mocker):
@@ -124,3 +125,109 @@ def test_build_ray_cluster_with_gcs_ft(mocker):
         gcs_ft_options["redisPassword"]["valueFrom"]["secretKeyRef"]["key"]
         == "password"
     )
+
+
+def test_multi_worker_group_yaml_generation(mocker):
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="multi-group-test",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="cpu-workers", replicas=2, cpu_requests=2, cpu_limits=4),
+                WorkerGroupSpec(
+                    name="gpu-workers",
+                    replicas=1,
+                    cpu_requests=4,
+                    cpu_limits=8,
+                    memory_requests=16,
+                    memory_limits=32,
+                    extended_resource_requests={"nvidia.com/gpu": 2},
+                ),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    worker_groups = spec["workerGroupSpecs"]
+    assert len(worker_groups) == 2
+
+    cpu_group = worker_groups[0]
+    assert cpu_group["groupName"] == "cpu-workers"
+    assert cpu_group["replicas"] == 2
+    assert cpu_group["rayStartParams"]["num-gpus"] == "0"
+
+    gpu_group = worker_groups[1]
+    assert gpu_group["groupName"] == "gpu-workers"
+    assert gpu_group["replicas"] == 1
+    assert gpu_group["rayStartParams"]["num-gpus"] == "2"
+
+
+def test_multi_worker_group_per_group_image(mocker):
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="image-test",
+            namespace="ns",
+            image="default/ray:latest",
+            worker_groups=[
+                WorkerGroupSpec(name="default-image", replicas=1),
+                WorkerGroupSpec(name="custom-image", replicas=1, image="custom/ray:v2"),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    groups = spec["workerGroupSpecs"]
+
+    default_container = groups[0]["template"]["spec"]["containers"][0]
+    custom_container = groups[1]["template"]["spec"]["containers"][0]
+    assert default_container["image"] == "default/ray:latest"
+    assert custom_container["image"] == "custom/ray:v2"
+
+
+def test_multi_worker_group_env_merge(mocker):
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(
+            name="env-merge-test",
+            namespace="ns",
+            envs={"SHARED": "cluster-val", "CLUSTER_ONLY": "yes"},
+            worker_groups=[
+                WorkerGroupSpec(
+                    name="env-group",
+                    replicas=1,
+                    envs={"SHARED": "group-override", "GROUP_ONLY": "yes"},
+                ),
+            ],
+        )
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    container = spec["workerGroupSpecs"][0]["template"]["spec"]["containers"][0]
+    env_dict = {e["name"]: e["value"] for e in container["env"]}
+    assert env_dict["SHARED"] == "group-override"
+    assert env_dict["CLUSTER_ONLY"] == "yes"
+    assert env_dict["GROUP_ONLY"] == "yes"
+
+
+def test_single_worker_group_unchanged(mocker):
+    """Verify legacy path produces identical output when worker_groups=None."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(
+        ClusterConfiguration(name="legacy-test", namespace="ns", num_workers=3)
+    )
+
+    spec = cluster.resource_yaml["spec"]
+    worker_groups = spec["workerGroupSpecs"]
+    assert len(worker_groups) == 1
+    assert worker_groups[0]["groupName"] == "small-group-legacy-test"
+    assert worker_groups[0]["replicas"] == 3

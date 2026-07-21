@@ -17,9 +17,12 @@ This sub-module exists primarily to be used internally by the Cluster object
     (in the cluster sub-module) for RayCluster generation.
 """
 
-from typing import List, Union, Tuple, Dict
+from typing import TYPE_CHECKING, List, Union, Tuple, Dict
 from ...common import _kube_api_error_handling
 from ...common.kubernetes_cluster import get_api_client, config_check
+
+if TYPE_CHECKING:
+    from .config import WorkerGroupSpec
 from kubernetes.client.exceptions import ApiException
 from ...common.utils.constants import RAY_VERSION
 from ...common.utils.utils import update_image
@@ -121,15 +124,13 @@ def build_ray_cluster(cluster: "codeflare_sdk.ray.cluster.Cluster"):
     specs and containers. The result is sanitised and returned either as a dict or written as a yaml file.
     """
 
-    # GPU related variables
+    # GPU related variables for head
     head_gpu_count, worker_gpu_count = head_worker_gpu_count_from_cluster(cluster)
     head_resources, worker_resources = head_worker_extended_resources_from_cluster(
         cluster
     )
     head_resources = json.dumps(head_resources).replace('"', '\\"')
     head_resources = f'"{head_resources}"'
-    worker_resources = json.dumps(worker_resources).replace('"', '\\"')
-    worker_resources = f'"{worker_resources}"'
 
     # Determine autoscaling vs fixed-size worker replica settings
     autoscaling_enabled = cluster.config.enable_autoscaling
@@ -145,13 +146,54 @@ def build_ray_cluster(cluster: "codeflare_sdk.ray.cluster.Cluster"):
                 "Please remove the autoscaler configuration from your "
                 "ClusterConfiguration."
             )
-        worker_replicas = cluster.config.min_workers
-        worker_min_replicas = cluster.config.min_workers
-        worker_max_replicas = cluster.config.max_workers
+
+    # Build workerGroupSpecs
+    if cluster.config.worker_groups is not None:
+        worker_group_specs = [
+            _build_worker_group_spec(cluster, group)
+            for group in cluster.config.worker_groups
+        ]
     else:
-        worker_replicas = cluster.config.num_workers
-        worker_min_replicas = cluster.config.num_workers
-        worker_max_replicas = cluster.config.num_workers
+        worker_resources = json.dumps(worker_resources).replace('"', '\\"')
+        worker_resources = f'"{worker_resources}"'
+
+        if autoscaling_enabled:
+            worker_replicas = cluster.config.min_workers
+            worker_min_replicas = cluster.config.min_workers
+            worker_max_replicas = cluster.config.max_workers
+        else:
+            worker_replicas = cluster.config.num_workers
+            worker_min_replicas = cluster.config.num_workers
+            worker_max_replicas = cluster.config.num_workers
+
+        worker_group_specs = [
+            {
+                "replicas": worker_replicas,
+                "minReplicas": worker_min_replicas,
+                "maxReplicas": worker_max_replicas,
+                "groupName": f"small-group-{cluster.config.name}",
+                "rayStartParams": {
+                    "block": "true",
+                    "num-cpus": _cpu_limit_to_num_cpus(
+                        cluster.config.worker_cpu_limits
+                    ),
+                    "num-gpus": str(worker_gpu_count),
+                    "resources": worker_resources,
+                },
+                "template": V1PodTemplateSpec(
+                    metadata=(
+                        V1ObjectMeta(cluster.config.annotations)
+                        if cluster.config.annotations
+                        else None
+                    ),
+                    spec=get_pod_spec(
+                        cluster,
+                        [get_worker_container_spec(cluster)],
+                        cluster.config.worker_tolerations,
+                    ),
+                ),
+            }
+        ]
 
     # Create the Ray Cluster using the V1RayCluster Object
     resource = {
@@ -189,34 +231,7 @@ def build_ray_cluster(cluster: "codeflare_sdk.ray.cluster.Cluster"):
                     ),
                 ),
             },
-            "workerGroupSpecs": [
-                {
-                    "replicas": worker_replicas,
-                    "minReplicas": worker_min_replicas,
-                    "maxReplicas": worker_max_replicas,
-                    "groupName": f"small-group-{cluster.config.name}",
-                    "rayStartParams": {
-                        "block": "true",
-                        "num-cpus": _cpu_limit_to_num_cpus(
-                            cluster.config.worker_cpu_limits
-                        ),
-                        "num-gpus": str(worker_gpu_count),
-                        "resources": worker_resources,
-                    },
-                    "template": V1PodTemplateSpec(
-                        metadata=(
-                            V1ObjectMeta(cluster.config.annotations)
-                            if cluster.config.annotations
-                            else None
-                        ),
-                        spec=get_pod_spec(
-                            cluster,
-                            [get_worker_container_spec(cluster)],
-                            cluster.config.worker_tolerations,
-                        ),
-                    ),
-                }
-            ],
+            "workerGroupSpecs": worker_group_specs,
         },
     }
 
@@ -442,6 +457,97 @@ def get_resources(
             resource_requirements.requests[k] = custom_extended_resource_requests[k]
 
     return resource_requirements
+
+
+def _gpu_count_from_resources(
+    extended_resource_requests: Dict[str, Union[str, int]],
+    extended_resource_mapping: Dict[str, str],
+) -> int:
+    gpus = 0
+    for k, v in extended_resource_requests.items():
+        if extended_resource_mapping.get(k) == "GPU":
+            gpus += int(v)
+    return gpus
+
+
+def _extended_resources_from_requests(
+    extended_resource_requests: Dict[str, Union[str, int]],
+    extended_resource_mapping: Dict[str, str],
+) -> dict:
+    resources = {}
+    for k, v in extended_resource_requests.items():
+        resource_type = extended_resource_mapping.get(k)
+        if resource_type and resource_type not in FORBIDDEN_CUSTOM_RESOURCE_TYPES:
+            resources[resource_type] = v + resources.get(resource_type, 0)
+    return resources
+
+
+def _build_worker_group_spec(
+    cluster: "codeflare_sdk.ray.cluster.Cluster",
+    group: "WorkerGroupSpec",
+) -> dict:
+    image = group.image if group.image else cluster.config.image
+    gpu_count = _gpu_count_from_resources(
+        group.extended_resource_requests, cluster.config.extended_resource_mapping
+    )
+    resources = _extended_resources_from_requests(
+        group.extended_resource_requests, cluster.config.extended_resource_mapping
+    )
+    resources_str = json.dumps(resources).replace('"', '\\"')
+    resources_str = f'"{resources_str}"'
+
+    replicas = group.replicas
+    min_replicas = group.min_replicas if group.min_replicas is not None else replicas
+    max_replicas = group.max_replicas if group.max_replicas is not None else replicas
+
+    merged_envs = {**cluster.config.envs, **group.envs}
+    env_vars = [V1EnvVar(name=k, value=v) for k, v in merged_envs.items()]
+
+    container = V1Container(
+        name="machine-learning",
+        image=update_image(image),
+        image_pull_policy="Always",
+        lifecycle=V1Lifecycle(
+            pre_stop=V1LifecycleHandler(
+                _exec=V1ExecAction(["/bin/sh", "-c", "ray stop"])
+            )
+        ),
+        resources=get_resources(
+            group.cpu_requests,
+            group.cpu_limits,
+            group.memory_requests,
+            group.memory_limits,
+            group.extended_resource_requests or None,
+        ),
+        volume_mounts=generate_custom_storage(
+            cluster.config.volume_mounts, VOLUME_MOUNTS
+        ),
+    )
+    if merged_envs:
+        container.env = env_vars
+
+    tolerations = group.tolerations
+
+    return {
+        "replicas": replicas,
+        "minReplicas": min_replicas,
+        "maxReplicas": max_replicas,
+        "groupName": group.name,
+        "rayStartParams": {
+            "block": "true",
+            "num-cpus": _cpu_limit_to_num_cpus(group.cpu_limits),
+            "num-gpus": str(gpu_count),
+            "resources": resources_str,
+        },
+        "template": V1PodTemplateSpec(
+            metadata=(
+                V1ObjectMeta(cluster.config.annotations)
+                if cluster.config.annotations
+                else None
+            ),
+            spec=get_pod_spec(cluster, [container], tolerations),
+        ),
+    }
 
 
 # GPU related functions
