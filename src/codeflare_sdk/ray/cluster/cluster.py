@@ -875,9 +875,46 @@ def get_cluster(
     enable_autoscaling = resource["spec"].get("enableInTreeAutoscaling", False)
     min_workers = None
     max_workers = None
+    worker_groups_list = None
 
-    if len(resource["spec"].get("workerGroupSpecs", [])) > 0:
-        worker_group = resource["spec"]["workerGroupSpecs"][0]
+    worker_group_specs = resource["spec"].get("workerGroupSpecs", [])
+
+    if len(worker_group_specs) > 1:
+        # Multi-group cluster: reconstruct WorkerGroupSpec objects
+        worker_groups_list = []
+        for wg_spec in worker_group_specs:
+            container = wg_spec["template"]["spec"]["containers"][0]
+            resources = container.get("resources", {})
+            limits = resources.get("limits", {})
+            requests = resources.get("requests", {})
+
+            # Extract extended resources (everything except cpu and memory)
+            ext_resources = {}
+            for k, v in limits.items():
+                if k not in ("cpu", "memory"):
+                    ext_resources[k] = v
+
+            worker_groups_list.append(
+                WorkerGroupSpec(
+                    name=wg_spec.get("groupName", ""),
+                    replicas=wg_spec.get("replicas", 1),
+                    min_replicas=wg_spec.get("minReplicas"),
+                    max_replicas=wg_spec.get("maxReplicas"),
+                    cpu_requests=requests.get("cpu", 1),
+                    cpu_limits=limits.get("cpu", 1),
+                    memory_requests=requests.get("memory", "3G"),
+                    memory_limits=limits.get("memory", "6G"),
+                    extended_resource_requests=ext_resources,
+                )
+            )
+
+        num_workers = 0
+        worker_cpu_limits = 0
+        worker_cpu_requests = 0
+        worker_memory_limits = 0
+        worker_memory_requests = 0
+    elif len(worker_group_specs) > 0:
+        worker_group = worker_group_specs[0]
         num_workers = worker_group["minReplicas"]
         worker_cpu_limits = worker_group["template"]["spec"]["containers"][0][
             "resources"
@@ -904,7 +941,7 @@ def get_cluster(
         worker_memory_requests = 0
 
     # Create a Cluster Configuration with just the necessary provided parameters
-    cluster_config = ClusterConfiguration(
+    config_kwargs = dict(
         name=cluster_name,
         namespace=namespace,
         verify_tls=verify_tls,
@@ -921,17 +958,25 @@ def get_cluster(
         head_memory_requests=resource["spec"]["headGroupSpec"]["template"]["spec"][
             "containers"
         ][0]["resources"]["requests"]["memory"],
-        num_workers=num_workers,
-        worker_cpu_limits=worker_cpu_limits,
-        worker_cpu_requests=worker_cpu_requests,
-        worker_memory_limits=worker_memory_limits,
-        worker_memory_requests=worker_memory_requests,
         head_extended_resource_requests=head_extended_resources,
-        worker_extended_resource_requests=worker_extended_resources,
-        enable_autoscaling=enable_autoscaling,
-        min_workers=min_workers,
-        max_workers=max_workers,
     )
+
+    if worker_groups_list is not None:
+        config_kwargs["worker_groups"] = worker_groups_list
+    else:
+        config_kwargs.update(
+            num_workers=num_workers,
+            worker_cpu_limits=worker_cpu_limits,
+            worker_cpu_requests=worker_cpu_requests,
+            worker_memory_limits=worker_memory_limits,
+            worker_memory_requests=worker_memory_requests,
+            worker_extended_resource_requests=worker_extended_resources,
+            enable_autoscaling=enable_autoscaling,
+            min_workers=min_workers,
+            max_workers=max_workers,
+        )
+
+    cluster_config = ClusterConfiguration(**config_kwargs)
 
     # Ignore the warning here for the lack of a ClusterConfiguration
     with warnings.catch_warnings():
@@ -1225,15 +1270,32 @@ _CODEFLARE_TO_RAY_STATUS = {
 
 def _copy_to_ray(cluster: Cluster) -> RayCluster:
     cf_status = cluster.status(print_to_console=False)[0]
+
+    if cluster.config.worker_groups is not None:
+        num_workers = sum(g.replicas for g in cluster.config.worker_groups)
+        first = cluster.config.worker_groups[0]
+        worker_mem_requests = first.memory_requests
+        worker_mem_limits = first.memory_limits
+        worker_cpu_requests = first.cpu_requests
+        worker_cpu_limits = first.cpu_limits
+        worker_extended_resources = first.extended_resource_requests
+    else:
+        num_workers = cluster.config.num_workers
+        worker_mem_requests = cluster.config.worker_memory_requests
+        worker_mem_limits = cluster.config.worker_memory_limits
+        worker_cpu_requests = cluster.config.worker_cpu_requests
+        worker_cpu_limits = cluster.config.worker_cpu_limits
+        worker_extended_resources = cluster.config.worker_extended_resource_requests
+
     return RayCluster(
         name=cluster.config.name,
         status=_CODEFLARE_TO_RAY_STATUS.get(cf_status, RayClusterStatus.UNKNOWN),
-        num_workers=cluster.config.num_workers,
-        worker_mem_requests=cluster.config.worker_memory_requests,
-        worker_mem_limits=cluster.config.worker_memory_limits,
-        worker_cpu_requests=cluster.config.worker_cpu_requests,
-        worker_cpu_limits=cluster.config.worker_cpu_limits,
-        worker_extended_resources=cluster.config.worker_extended_resource_requests,
+        num_workers=num_workers,
+        worker_mem_requests=worker_mem_requests,
+        worker_mem_limits=worker_mem_limits,
+        worker_cpu_requests=worker_cpu_requests,
+        worker_cpu_limits=worker_cpu_limits,
+        worker_extended_resources=worker_extended_resources,
         namespace=cluster.config.namespace,
         dashboard=cluster.cluster_dashboard_uri(),
         head_mem_requests=cluster.config.head_memory_requests,

@@ -414,13 +414,11 @@ def test_worker_group_spec_defaults():
     assert spec.max_replicas is None
     assert spec.cpu_requests == 1
     assert spec.cpu_limits == 1
-    assert spec.memory_requests == "2G"
-    assert spec.memory_limits == "4G"
+    assert spec.memory_requests == "3G"
+    assert spec.memory_limits == "6G"
     assert spec.extended_resource_requests == {}
     assert spec.tolerations is None
     assert spec.image == ""
-    assert spec.labels == {}
-    assert spec.envs == {}
 
 
 def test_worker_group_spec_all_params():
@@ -442,8 +440,6 @@ def test_worker_group_spec_all_params():
         extended_resource_requests={"nvidia.com/gpu": 1},
         tolerations=[toleration],
         image="example/ray:tag",
-        labels={"team": "ml"},
-        envs={"FOO": "bar"},
     )
     assert spec.name == "gpu-workers"
     assert spec.replicas == 4
@@ -456,8 +452,6 @@ def test_worker_group_spec_all_params():
     assert spec.extended_resource_requests == {"nvidia.com/gpu": 1}
     assert spec.tolerations == [toleration]
     assert spec.image == "example/ray:tag"
-    assert spec.labels == {"team": "ml"}
-    assert spec.envs == {"FOO": "bar"}
 
 
 def test_worker_group_spec_invalid_name():
@@ -517,9 +511,9 @@ def test_worker_group_spec_memory_string_normalization():
 
 def test_worker_group_spec_type_validation():
     """Verify TypeError is raised for wrong field types."""
-    with pytest.raises(TypeError, match="Type validation failed"):
+    with pytest.raises(TypeError, match="replicas.*should be of type"):
         WorkerGroupSpec(name="test-group", replicas="not-an-int")
-    with pytest.raises(TypeError, match="Type validation failed"):
+    with pytest.raises(TypeError, match="cpu_requests.*should be of type"):
         WorkerGroupSpec(name="test-group", cpu_requests=[1, 2])
 
 
@@ -618,6 +612,38 @@ def test_worker_groups_invalid_extended_resources():
                 ),
             ],
         )
+
+
+def test_worker_groups_with_autoscaling_mutual_exclusivity():
+    """Verify ValueError when worker_groups and autoscaling params are used together."""
+    with pytest.raises(ValueError, match="Cannot use 'worker_groups' together"):
+        ClusterConfiguration(
+            name="autoscale-conflict",
+            namespace="ns",
+            worker_groups=[WorkerGroupSpec(name="g", replicas=1)],
+            enable_autoscaling=True,
+            min_workers=1,
+            max_workers=5,
+        )
+
+
+def test_worker_groups_with_tolerations_mutual_exclusivity():
+    """Verify ValueError when worker_groups and worker_tolerations are used together."""
+    from kubernetes.client import V1Toleration
+
+    with pytest.raises(ValueError, match="worker_tolerations"):
+        ClusterConfiguration(
+            name="tol-conflict",
+            namespace="ns",
+            worker_groups=[WorkerGroupSpec(name="g", replicas=1)],
+            worker_tolerations=[V1Toleration(key="key")],
+        )
+
+
+def test_worker_group_spec_negative_min_replicas():
+    """Verify min_replicas must be >= 0."""
+    with pytest.raises(ValueError, match="min_replicas must be >= 0"):
+        WorkerGroupSpec(name="g", replicas=2, min_replicas=-1, max_replicas=5)
 
 
 # Make sure to always keep this function last

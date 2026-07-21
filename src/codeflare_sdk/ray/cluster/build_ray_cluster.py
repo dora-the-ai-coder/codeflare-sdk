@@ -23,6 +23,7 @@ from ...common.kubernetes_cluster import get_api_client, config_check
 
 if TYPE_CHECKING:
     from .config import WorkerGroupSpec
+
 from kubernetes.client.exceptions import ApiException
 from ...common.utils.constants import RAY_VERSION
 from ...common.utils.utils import update_image
@@ -463,6 +464,7 @@ def _gpu_count_from_resources(
     extended_resource_requests: Dict[str, Union[str, int]],
     extended_resource_mapping: Dict[str, str],
 ) -> int:
+    """Return the total GPU count from extended resource requests."""
     gpus = 0
     for k, v in extended_resource_requests.items():
         if extended_resource_mapping.get(k) == "GPU":
@@ -473,7 +475,8 @@ def _gpu_count_from_resources(
 def _extended_resources_from_requests(
     extended_resource_requests: Dict[str, Union[str, int]],
     extended_resource_mapping: Dict[str, str],
-) -> dict:
+) -> Dict:
+    """Build a resources dict from extended resource requests, excluding GPU types."""
     resources = {}
     for k, v in extended_resource_requests.items():
         resource_type = extended_resource_mapping.get(k)
@@ -486,6 +489,7 @@ def _build_worker_group_spec(
     cluster: "codeflare_sdk.ray.cluster.Cluster",
     group: "WorkerGroupSpec",
 ) -> dict:
+    """Build a single workerGroupSpec dict from a WorkerGroupSpec and cluster config."""
     image = group.image if group.image else cluster.config.image
     gpu_count = _gpu_count_from_resources(
         group.extended_resource_requests, cluster.config.extended_resource_mapping
@@ -500,8 +504,7 @@ def _build_worker_group_spec(
     min_replicas = group.min_replicas if group.min_replicas is not None else replicas
     max_replicas = group.max_replicas if group.max_replicas is not None else replicas
 
-    merged_envs = {**cluster.config.envs, **group.envs}
-    env_vars = [V1EnvVar(name=k, value=v) for k, v in merged_envs.items()]
+    env_vars = [V1EnvVar(name=k, value=v) for k, v in cluster.config.envs.items()]
 
     container = V1Container(
         name="machine-learning",
@@ -523,7 +526,7 @@ def _build_worker_group_spec(
             cluster.config.volume_mounts, VOLUME_MOUNTS
         ),
     )
-    if merged_envs:
+    if cluster.config.envs:
         container.env = env_vars
 
     tolerations = group.tolerations
@@ -563,10 +566,20 @@ def head_worker_gpu_count_from_cluster(
         resource_type = cluster.config.extended_resource_mapping[k]
         if resource_type == "GPU":
             head_gpus += int(cluster.config.head_extended_resource_requests[k])
-    for k in cluster.config.worker_extended_resource_requests.keys():
-        resource_type = cluster.config.extended_resource_mapping[k]
-        if resource_type == "GPU":
-            worker_gpus += int(cluster.config.worker_extended_resource_requests[k])
+
+    if cluster.config.worker_groups is not None:
+        for group in cluster.config.worker_groups:
+            worker_gpus += _gpu_count_from_resources(
+                group.extended_resource_requests,
+                cluster.config.extended_resource_mapping,
+            )
+    else:
+        for k in cluster.config.worker_extended_resource_requests.keys():
+            resource_type = cluster.config.extended_resource_mapping[k]
+            if resource_type == "GPU":
+                worker_gpus += int(
+                    cluster.config.worker_extended_resource_requests[k]
+                )
 
     return head_gpus, worker_gpus
 
@@ -587,14 +600,26 @@ def head_worker_extended_resources_from_cluster(
             + head_worker_extended_resources[0].get(resource_type, 0)
         )
 
-    for k in cluster.config.worker_extended_resource_requests.keys():
-        resource_type = cluster.config.extended_resource_mapping[k]
-        if resource_type in FORBIDDEN_CUSTOM_RESOURCE_TYPES:
-            continue
-        head_worker_extended_resources[1][resource_type] = (
-            cluster.config.worker_extended_resource_requests[k]
-            + head_worker_extended_resources[1].get(resource_type, 0)
-        )
+    if cluster.config.worker_groups is not None:
+        for group in cluster.config.worker_groups:
+            group_resources = _extended_resources_from_requests(
+                group.extended_resource_requests,
+                cluster.config.extended_resource_mapping,
+            )
+            for resource_type, value in group_resources.items():
+                head_worker_extended_resources[1][resource_type] = (
+                    value
+                    + head_worker_extended_resources[1].get(resource_type, 0)
+                )
+    else:
+        for k in cluster.config.worker_extended_resource_requests.keys():
+            resource_type = cluster.config.extended_resource_mapping[k]
+            if resource_type in FORBIDDEN_CUSTOM_RESOURCE_TYPES:
+                continue
+            head_worker_extended_resources[1][resource_type] = (
+                cluster.config.worker_extended_resource_requests[k]
+                + head_worker_extended_resources[1].get(resource_type, 0)
+            )
     return head_worker_extended_resources
 
 

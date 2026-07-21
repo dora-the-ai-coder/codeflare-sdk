@@ -190,33 +190,6 @@ def test_multi_worker_group_per_group_image(mocker):
     assert custom_container["image"] == "custom/ray:v2"
 
 
-def test_multi_worker_group_env_merge(mocker):
-    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
-    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
-
-    cluster = Cluster(
-        ClusterConfiguration(
-            name="env-merge-test",
-            namespace="ns",
-            envs={"SHARED": "cluster-val", "CLUSTER_ONLY": "yes"},
-            worker_groups=[
-                WorkerGroupSpec(
-                    name="env-group",
-                    replicas=1,
-                    envs={"SHARED": "group-override", "GROUP_ONLY": "yes"},
-                ),
-            ],
-        )
-    )
-
-    spec = cluster.resource_yaml["spec"]
-    container = spec["workerGroupSpecs"][0]["template"]["spec"]["containers"][0]
-    env_dict = {e["name"]: e["value"] for e in container["env"]}
-    assert env_dict["SHARED"] == "group-override"
-    assert env_dict["CLUSTER_ONLY"] == "yes"
-    assert env_dict["GROUP_ONLY"] == "yes"
-
-
 def test_single_worker_group_unchanged(mocker):
     """Verify legacy path produces identical output when worker_groups=None."""
     mocker.patch("kubernetes.client.ApisApi.get_api_versions")

@@ -132,10 +132,6 @@ class WorkerGroupSpec:
             List of Kubernetes tolerations for scheduling.
         image:
             Container image to use for workers in this group.
-        labels:
-            Labels to apply to workers in this group.
-        envs:
-            Environment variables to set for workers in this group.
     """
 
     name: str
@@ -144,15 +140,13 @@ class WorkerGroupSpec:
     max_replicas: Optional[int] = None
     cpu_requests: Union[int, str] = 1
     cpu_limits: Union[int, str] = 1
-    memory_requests: Union[int, str] = 2
-    memory_limits: Union[int, str] = 4
+    memory_requests: Union[int, str] = 3
+    memory_limits: Union[int, str] = 6
     extended_resource_requests: Dict[str, Union[str, int]] = field(
         default_factory=dict
     )
     tolerations: Optional[List[V1Toleration]] = None
     image: str = ""
-    labels: Dict[str, str] = field(default_factory=dict)
-    envs: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         _validate_cluster_name(self.name)
@@ -276,6 +270,10 @@ class ClusterConfiguration:
             Kubernetes secret reference containing Redis password. ex: {"name": "secret-name", "key": "password-key"}
         external_storage_namespace:
             The storage namespace to use for GCS fault tolerance. By default, KubeRay sets it to the UID of RayCluster.
+        worker_groups (Optional[List[WorkerGroupSpec]]):
+            List of worker group specifications for multi-group clusters.
+            Mutually exclusive with legacy single-worker parameters.
+            Default is None (use legacy single-worker configuration).
     """
 
     name: str
@@ -377,9 +375,13 @@ class ClusterConfiguration:
         "worker_memory_requests": 3,
         "worker_memory_limits": 6,
         "worker_extended_resource_requests": {},
+        "enable_autoscaling": False,
+        "min_workers": None,
+        "max_workers": None,
     }
 
     def _validate_worker_groups(self):
+        """Validate worker_groups against legacy single-worker parameters."""
         if self.worker_groups is None:
             return
 
