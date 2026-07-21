@@ -26,6 +26,7 @@ from codeflare_sdk.common.utils.unit_test_support import (
     get_template_variables,
 )
 from codeflare_sdk.ray.cluster.cluster import Cluster, ClusterConfiguration
+from codeflare_sdk.ray.cluster.config import WorkerGroupSpec
 
 parent = Path(__file__).resolve().parents[4]  # project directory
 expected_clusters_dir = f"{parent}/tests/test_cluster_yamls"
@@ -402,6 +403,124 @@ def test_autoscaling_disabled_spec_unchanged(mocker):
     assert worker_group["replicas"] == 3
     assert worker_group["minReplicas"] == 3
     assert worker_group["maxReplicas"] == 3
+
+
+def test_worker_group_spec_defaults():
+    """Verify default values for WorkerGroupSpec."""
+    spec = WorkerGroupSpec(name="test-group")
+    assert spec.name == "test-group"
+    assert spec.replicas == 1
+    assert spec.min_replicas is None
+    assert spec.max_replicas is None
+    assert spec.cpu_requests == 1
+    assert spec.cpu_limits == 1
+    assert spec.memory_requests == "2G"
+    assert spec.memory_limits == "4G"
+    assert spec.extended_resource_requests == {}
+    assert spec.tolerations is None
+    assert spec.image == ""
+    assert spec.labels == {}
+    assert spec.envs == {}
+
+
+def test_worker_group_spec_all_params():
+    """Verify all parameters are accepted by WorkerGroupSpec."""
+    from kubernetes.client import V1Toleration
+
+    toleration = V1Toleration(
+        key="nvidia.com/gpu", operator="Exists", effect="NoSchedule"
+    )
+    spec = WorkerGroupSpec(
+        name="gpu-workers",
+        replicas=4,
+        min_replicas=2,
+        max_replicas=8,
+        cpu_requests=2,
+        cpu_limits=4,
+        memory_requests="8G",
+        memory_limits="16G",
+        extended_resource_requests={"nvidia.com/gpu": 1},
+        tolerations=[toleration],
+        image="example/ray:tag",
+        labels={"team": "ml"},
+        envs={"FOO": "bar"},
+    )
+    assert spec.name == "gpu-workers"
+    assert spec.replicas == 4
+    assert spec.min_replicas == 2
+    assert spec.max_replicas == 8
+    assert spec.cpu_requests == 2
+    assert spec.cpu_limits == 4
+    assert spec.memory_requests == "8G"
+    assert spec.memory_limits == "16G"
+    assert spec.extended_resource_requests == {"nvidia.com/gpu": 1}
+    assert spec.tolerations == [toleration]
+    assert spec.image == "example/ray:tag"
+    assert spec.labels == {"team": "ml"}
+    assert spec.envs == {"FOO": "bar"}
+
+
+def test_worker_group_spec_invalid_name():
+    """Verify RFC 1123 name validation."""
+    with pytest.raises(ValueError):
+        WorkerGroupSpec(name="InvalidName")
+    with pytest.raises(ValueError):
+        WorkerGroupSpec(name="test-group-")
+    with pytest.raises(ValueError):
+        WorkerGroupSpec(name="-test-group")
+
+
+def test_worker_group_spec_negative_replicas():
+    """Verify replicas must be >= 0."""
+    with pytest.raises(ValueError, match="replicas must be >= 0"):
+        WorkerGroupSpec(name="test-group", replicas=-1)
+
+
+def test_worker_group_spec_min_max_both_required():
+    """Verify both min_replicas and max_replicas must be set together."""
+    with pytest.raises(
+        ValueError, match="min_replicas and max_replicas must both be set or both be None"
+    ):
+        WorkerGroupSpec(name="test-group", min_replicas=1)
+    with pytest.raises(
+        ValueError, match="min_replicas and max_replicas must both be set or both be None"
+    ):
+        WorkerGroupSpec(name="test-group", max_replicas=5)
+
+
+def test_worker_group_spec_max_less_than_min():
+    """Verify max_replicas must be >= min_replicas."""
+    with pytest.raises(ValueError, match="max_replicas must be >= min_replicas"):
+        WorkerGroupSpec(name="test-group", min_replicas=5, max_replicas=2)
+
+
+def test_worker_group_spec_memory_normalization():
+    """Verify integer memory values are converted to 'nG' strings."""
+    spec = WorkerGroupSpec(name="test-group", memory_requests=8, memory_limits=16)
+    assert spec.memory_requests == "8G"
+    assert spec.memory_limits == "16G"
+
+
+def test_worker_group_spec_memory_string_normalization():
+    """Verify bare decimal string memory values get 'G' suffix added."""
+    spec = WorkerGroupSpec(name="test-group", memory_requests="2", memory_limits="4")
+    assert spec.memory_requests == "2G"
+    assert spec.memory_limits == "4G"
+
+    # Already-suffixed strings should not be modified
+    spec2 = WorkerGroupSpec(
+        name="test-group2", memory_requests="2Gi", memory_limits="4Gi"
+    )
+    assert spec2.memory_requests == "2Gi"
+    assert spec2.memory_limits == "4Gi"
+
+
+def test_worker_group_spec_type_validation():
+    """Verify TypeError is raised for wrong field types."""
+    with pytest.raises(TypeError, match="Type validation failed"):
+        WorkerGroupSpec(name="test-group", replicas="not-an-int")
+    with pytest.raises(TypeError, match="Type validation failed"):
+        WorkerGroupSpec(name="test-group", cpu_requests=[1, 2])
 
 
 # Make sure to always keep this function last

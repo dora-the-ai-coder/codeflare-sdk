@@ -54,6 +54,164 @@ def _validate_cluster_name(name: str):
         )
 
 
+def _is_type(value, expected_type):
+    """Check if the value matches the expected type.
+
+    Supports Union, Optional, List, Dict, and Tuple generic types,
+    as well as basic types with special handling for int/bool disambiguation.
+
+    Args:
+        value: The value to check.
+        expected_type: The expected type annotation.
+
+    Returns:
+        True if the value matches the expected type, False otherwise.
+    """
+
+    def check_type(value, expected_type):
+        origin_type = get_origin(expected_type)
+        args = get_args(expected_type)
+        if origin_type is Union:
+            return any(check_type(value, union_type) for union_type in args)
+        if origin_type is list:
+            if value is not None:
+                return all(check_type(elem, args[0]) for elem in (value or []))
+            else:
+                return True
+        if origin_type is dict:
+            if value is not None:
+                return all(
+                    check_type(k, args[0]) and check_type(v, args[1])
+                    for k, v in value.items()
+                )
+            else:
+                return True
+        if origin_type is tuple:
+            return all(check_type(elem, etype) for elem, etype in zip(value, args))
+        if expected_type is int:
+            return isinstance(value, int) and not isinstance(value, bool)
+        if expected_type is bool:
+            return isinstance(value, bool)
+        return isinstance(value, expected_type)
+
+    return check_type(value, expected_type)
+
+
+@dataclass
+class WorkerGroupSpec:
+    """Specification for a single Ray worker group.
+
+    Defines resource requirements, replica counts, and scheduling constraints
+    for a group of homogeneous Ray workers.
+
+    Args:
+        name:
+            Name of the worker group. Must be a valid RFC 1123 subdomain name.
+        replicas:
+            Number of worker replicas in this group.
+        min_replicas:
+            Minimum number of replicas when autoscaling is enabled.
+            If set, max_replicas must also be set.
+        max_replicas:
+            Maximum number of replicas when autoscaling is enabled.
+            If set, min_replicas must also be set.
+        cpu_requests:
+            CPU resource requests for each worker.
+        cpu_limits:
+            CPU resource limits for each worker.
+        memory_requests:
+            Memory resource requests for each worker. Integer values are
+            interpreted as gigabytes (e.g., 2 becomes "2G").
+        memory_limits:
+            Memory resource limits for each worker. Integer values are
+            interpreted as gigabytes (e.g., 4 becomes "4G").
+        extended_resource_requests:
+            Extended resource requests for each worker
+            (e.g., {"nvidia.com/gpu": 1}).
+        tolerations:
+            List of Kubernetes tolerations for scheduling.
+        image:
+            Container image to use for workers in this group.
+        labels:
+            Labels to apply to workers in this group.
+        envs:
+            Environment variables to set for workers in this group.
+    """
+
+    name: str
+    replicas: int = 1
+    min_replicas: Optional[int] = None
+    max_replicas: Optional[int] = None
+    cpu_requests: Union[int, str] = 1
+    cpu_limits: Union[int, str] = 1
+    memory_requests: Union[int, str] = 2
+    memory_limits: Union[int, str] = 4
+    extended_resource_requests: Dict[str, Union[str, int]] = field(
+        default_factory=dict
+    )
+    tolerations: Optional[List[V1Toleration]] = None
+    image: str = ""
+    labels: Dict[str, str] = field(default_factory=dict)
+    envs: Dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self):
+        _validate_cluster_name(self.name)
+        self._validate_types()
+        self._validate_replicas()
+        self._memory_to_string()
+        self._str_mem_no_unit_add_GB()
+
+    def _validate_replicas(self):
+        """Validate replica count and autoscaling range constraints.
+
+        Raises:
+            ValueError: If replicas is negative, if only one of min/max is set,
+                if min_replicas is negative, or if max_replicas < min_replicas.
+        """
+        if self.replicas < 0:
+            raise ValueError("replicas must be >= 0")
+        if (self.min_replicas is None) != (self.max_replicas is None):
+            raise ValueError(
+                "min_replicas and max_replicas must both be set or both be None"
+            )
+        if self.min_replicas is not None:
+            if self.min_replicas < 0:
+                raise ValueError("min_replicas must be >= 0")
+            if self.max_replicas < self.min_replicas:
+                raise ValueError("max_replicas must be >= min_replicas")
+
+    def _validate_types(self):
+        """Validate the types of all fields in the WorkerGroupSpec dataclass."""
+        errors = []
+        for field_info in fields(self):
+            value = getattr(self, field_info.name)
+            expected_type = field_info.type
+            if not _is_type(value, expected_type):
+                errors.append(f"'{field_info.name}' should be of type {expected_type}.")
+        if errors:
+            raise TypeError("Type validation failed:\n" + "\n".join(errors))
+
+    def _memory_to_string(self):
+        """Convert integer memory values to string with 'G' suffix."""
+        if isinstance(self.memory_requests, int):
+            self.memory_requests = f"{self.memory_requests}G"
+        if isinstance(self.memory_limits, int):
+            self.memory_limits = f"{self.memory_limits}G"
+
+    def _str_mem_no_unit_add_GB(self):
+        """Convert bare decimal string memory values to include 'G' suffix."""
+        if (
+            isinstance(self.memory_requests, str)
+            and self.memory_requests.isdecimal()
+        ):
+            self.memory_requests = f"{self.memory_requests}G"
+        if (
+            isinstance(self.memory_limits, str)
+            and self.memory_limits.isdecimal()
+        ):
+            self.memory_limits = f"{self.memory_limits}G"
+
+
 @dataclass
 class ClusterConfiguration:
     """
@@ -274,7 +432,7 @@ class ClusterConfiguration:
         for field_info in fields(self):
             value = getattr(self, field_info.name)
             expected_type = field_info.type
-            if not self._is_type(value, expected_type):
+            if not _is_type(value, expected_type):
                 errors.append(f"'{field_info.name}' should be of type {expected_type}.")
 
         if errors:
@@ -282,32 +440,9 @@ class ClusterConfiguration:
 
     @staticmethod
     def _is_type(value, expected_type):
-        """Check if the value matches the expected type."""
+        """Check if the value matches the expected type.
 
-        def check_type(value, expected_type):
-            origin_type = get_origin(expected_type)
-            args = get_args(expected_type)
-            if origin_type is Union:
-                return any(check_type(value, union_type) for union_type in args)
-            if origin_type is list:
-                if value is not None:
-                    return all(check_type(elem, args[0]) for elem in (value or []))
-                else:
-                    return True
-            if origin_type is dict:
-                if value is not None:
-                    return all(
-                        check_type(k, args[0]) and check_type(v, args[1])
-                        for k, v in value.items()
-                    )
-                else:
-                    return True
-            if origin_type is tuple:
-                return all(check_type(elem, etype) for elem, etype in zip(value, args))
-            if expected_type is int:
-                return isinstance(value, int) and not isinstance(value, bool)
-            if expected_type is bool:
-                return isinstance(value, bool)
-            return isinstance(value, expected_type)
-
-        return check_type(value, expected_type)
+        Delegates to the module-level _is_type function.
+        Retained as a static method for backward compatibility.
+        """
+        return _is_type(value, expected_type)
