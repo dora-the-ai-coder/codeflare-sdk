@@ -312,6 +312,7 @@ class ClusterConfiguration:
     annotations: Dict[str, str] = field(default_factory=dict)
     volumes: list[V1Volume] = field(default_factory=list)
     volume_mounts: list[V1VolumeMount] = field(default_factory=list)
+    worker_groups: Optional[List[WorkerGroupSpec]] = None
     enable_gcs_ft: bool = False
     enable_usage_stats: bool = False
     redis_address: Optional[str] = None
@@ -324,6 +325,7 @@ class ClusterConfiguration:
                 "Warning: TLS verification has been disabled - Endpoint checks will be bypassed"
             )
 
+        self._validate_worker_groups()
         self._validate_autoscaling()
 
         if self.enable_usage_stats:
@@ -357,10 +359,53 @@ class ClusterConfiguration:
         self._str_mem_no_unit_add_GB()
         self._combine_extended_resource_mapping()
         self._validate_extended_resource_requests(self.head_extended_resource_requests)
-        self._validate_extended_resource_requests(
-            self.worker_extended_resource_requests
-        )
+        if self.worker_groups is not None:
+            for group in self.worker_groups:
+                self._validate_extended_resource_requests(
+                    group.extended_resource_requests
+                )
+        else:
+            self._validate_extended_resource_requests(
+                self.worker_extended_resource_requests
+            )
         _validate_cluster_name(self.name)
+
+    _LEGACY_WORKER_DEFAULTS = {
+        "num_workers": 1,
+        "worker_cpu_requests": 1,
+        "worker_cpu_limits": 1,
+        "worker_memory_requests": 3,
+        "worker_memory_limits": 6,
+        "worker_extended_resource_requests": {},
+    }
+
+    def _validate_worker_groups(self):
+        if self.worker_groups is None:
+            return
+
+        changed = [
+            k
+            for k, default in self._LEGACY_WORKER_DEFAULTS.items()
+            if getattr(self, k) != default
+        ]
+        if self.worker_tolerations is not None:
+            changed.append("worker_tolerations")
+
+        if changed:
+            raise ValueError(
+                f"Cannot use 'worker_groups' together with legacy single-worker "
+                f"parameters: {', '.join(sorted(changed))}. Use one or the other."
+            )
+
+        if len(self.worker_groups) == 0:
+            raise ValueError("worker_groups must not be empty")
+
+        names = [g.name for g in self.worker_groups]
+        if len(names) != len(set(names)):
+            dupes = [n for n in names if names.count(n) > 1]
+            raise ValueError(
+                f"worker_groups contains duplicate names: {sorted(set(dupes))}"
+            )
 
     def _combine_extended_resource_mapping(self):
         if overwritten := set(self.extended_resource_mapping.keys()).intersection(

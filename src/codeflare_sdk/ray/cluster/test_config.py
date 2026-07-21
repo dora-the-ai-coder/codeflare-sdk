@@ -523,6 +523,103 @@ def test_worker_group_spec_type_validation():
         WorkerGroupSpec(name="test-group", cpu_requests=[1, 2])
 
 
+def test_worker_groups_valid():
+    """Verify ClusterConfiguration accepts valid worker_groups."""
+    config = ClusterConfiguration(
+        name="multi-group-cluster",
+        namespace="ns",
+        worker_groups=[
+            WorkerGroupSpec(name="cpu-workers", replicas=2),
+            WorkerGroupSpec(
+                name="gpu-workers",
+                replicas=1,
+                extended_resource_requests={"nvidia.com/gpu": 1},
+            ),
+        ],
+    )
+    assert len(config.worker_groups) == 2
+    assert config.worker_groups[0].name == "cpu-workers"
+    assert config.worker_groups[1].name == "gpu-workers"
+
+
+def test_worker_groups_none_backward_compatible(mocker):
+    """Verify None default doesn't change existing behavior."""
+    mocker.patch("kubernetes.client.ApisApi.get_api_versions")
+    mocker.patch("kubernetes.client.CustomObjectsApi.list_namespaced_custom_object")
+
+    cluster = Cluster(ClusterConfiguration(name="legacy-cluster", namespace="ns"))
+    assert cluster.config.worker_groups is None
+    spec = cluster.resource_yaml["spec"]
+    assert len(spec["workerGroupSpecs"]) == 1
+
+
+def test_worker_groups_and_legacy_mutual_exclusivity():
+    """Verify ValueError when both worker_groups and legacy params are used."""
+    with pytest.raises(ValueError, match="Cannot use 'worker_groups' together with"):
+        ClusterConfiguration(
+            name="conflict-cluster",
+            namespace="ns",
+            num_workers=3,
+            worker_groups=[WorkerGroupSpec(name="group1")],
+        )
+
+
+def test_worker_groups_with_modified_legacy_params():
+    """Test each legacy param individually triggers mutual exclusivity."""
+    for param, value in [
+        ("worker_cpu_requests", 4),
+        ("worker_cpu_limits", 4),
+        ("worker_memory_requests", 8),
+        ("worker_memory_limits", 16),
+        ("worker_extended_resource_requests", {"nvidia.com/gpu": 1}),
+    ]:
+        with pytest.raises(ValueError, match="Cannot use 'worker_groups' together"):
+            ClusterConfiguration(
+                name="conflict-cluster",
+                namespace="ns",
+                worker_groups=[WorkerGroupSpec(name="group1")],
+                **{param: value},
+            )
+
+
+def test_worker_groups_empty_list():
+    """Verify ValueError for empty worker_groups list."""
+    with pytest.raises(ValueError, match="worker_groups must not be empty"):
+        ClusterConfiguration(
+            name="empty-groups",
+            namespace="ns",
+            worker_groups=[],
+        )
+
+
+def test_worker_groups_duplicate_names():
+    """Verify ValueError for duplicate group names."""
+    with pytest.raises(ValueError, match="duplicate names"):
+        ClusterConfiguration(
+            name="dupe-groups",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(name="same-name"),
+                WorkerGroupSpec(name="same-name"),
+            ],
+        )
+
+
+def test_worker_groups_invalid_extended_resources():
+    """Verify extended resource validation applies per-group."""
+    with pytest.raises(ValueError, match="extended resource.*not found"):
+        ClusterConfiguration(
+            name="bad-resource",
+            namespace="ns",
+            worker_groups=[
+                WorkerGroupSpec(
+                    name="bad-group",
+                    extended_resource_requests={"nonexistent.io/device": 1},
+                ),
+            ],
+        )
+
+
 # Make sure to always keep this function last
 def test_cleanup():
     os.remove(f"{cluster_dir}test-all-params.yaml")
