@@ -13,6 +13,7 @@ from .rayjobs import (
 from .cluster import (
     Cluster,
     ClusterConfiguration,
+    WorkerGroupSpec,
     get_cluster,
     list_all_queued,
     list_all_clusters,

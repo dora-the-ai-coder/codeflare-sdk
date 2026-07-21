@@ -36,7 +36,7 @@ from ...common.widgets.widgets import cluster_apply_down_buttons, is_notebook
 from . import pretty_print
 from .build_ray_cluster import build_ray_cluster, head_worker_gpu_count_from_cluster
 from .build_ray_cluster import write_to_file as write_cluster_to_file
-from .config import ClusterConfiguration
+from .config import ClusterConfiguration, WorkerGroupSpec
 from .status import CodeFlareClusterStatus, RayCluster, RayClusterStatus
 
 CF_SDK_FIELD_MANAGER = "codeflare-sdk"
