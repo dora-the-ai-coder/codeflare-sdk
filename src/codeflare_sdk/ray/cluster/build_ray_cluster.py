@@ -481,7 +481,7 @@ def _extended_resources_from_requests(
     for k, v in extended_resource_requests.items():
         resource_type = extended_resource_mapping.get(k)
         if resource_type and resource_type not in FORBIDDEN_CUSTOM_RESOURCE_TYPES:
-            resources[resource_type] = v + resources.get(resource_type, 0)
+            resources[resource_type] = int(v) + resources.get(resource_type, 0)
     return resources
 
 

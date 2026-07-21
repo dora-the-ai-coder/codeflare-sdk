@@ -165,6 +165,19 @@ def test_multi_worker_group_yaml_generation(mocker):
     assert gpu_group["replicas"] == 1
     assert gpu_group["rayStartParams"]["num-gpus"] == "2"
 
+    # Verify container CPU/memory resources for both worker groups
+    cpu_container = cpu_group["template"]["spec"]["containers"][0]
+    assert cpu_container["resources"]["requests"]["cpu"] == 2
+    assert cpu_container["resources"]["limits"]["cpu"] == 4
+    assert cpu_container["resources"]["requests"]["memory"] == "3G"
+    assert cpu_container["resources"]["limits"]["memory"] == "6G"
+
+    gpu_container = gpu_group["template"]["spec"]["containers"][0]
+    assert gpu_container["resources"]["requests"]["cpu"] == 4
+    assert gpu_container["resources"]["limits"]["cpu"] == 8
+    assert gpu_container["resources"]["requests"]["memory"] == "16G"
+    assert gpu_container["resources"]["limits"]["memory"] == "32G"
+
 
 def test_multi_worker_group_per_group_image(mocker):
     mocker.patch("kubernetes.client.ApisApi.get_api_versions")

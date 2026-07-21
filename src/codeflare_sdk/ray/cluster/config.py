@@ -363,9 +363,14 @@ class ClusterConfiguration:
         self._validate_extended_resource_requests(self.head_extended_resource_requests)
         if self.worker_groups is not None:
             for group in self.worker_groups:
-                self._validate_extended_resource_requests(
-                    group.extended_resource_requests
-                )
+                try:
+                    self._validate_extended_resource_requests(
+                        group.extended_resource_requests
+                    )
+                except ValueError as e:
+                    raise ValueError(
+                        f"{e} in worker group '{group.name}'"
+                    ) from e
         else:
             self._validate_extended_resource_requests(
                 self.worker_extended_resource_requests

@@ -907,8 +907,9 @@ def get_cluster(
                     tolerations=[
                         client.V1Toleration(**t)
                         for t in wg_spec["template"]["spec"].get(
-                            "tolerations", []
+                            "tolerations"
                         )
+                        or []
                     ],
                 )
             )

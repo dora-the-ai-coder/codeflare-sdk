@@ -601,7 +601,9 @@ def test_worker_groups_duplicate_names():
 
 def test_worker_groups_invalid_extended_resources():
     """Verify extended resource validation applies per-group."""
-    with pytest.raises(ValueError, match="extended resource.*not found"):
+    with pytest.raises(
+        ValueError, match="extended resource.*not found.*in worker group"
+    ):
         ClusterConfiguration(
             name="bad-resource",
             namespace="ns",
